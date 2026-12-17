@@ -1,6 +1,7 @@
 "use client";
 
-import { FormEvent, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import type { FormEvent } from "react";
 import { ArrowUp, Bot, LoaderCircle, Plus, Sparkles, User } from "lucide-react";
 
 type Message = { id: string; role: "user" | "assistant"; content: string };
