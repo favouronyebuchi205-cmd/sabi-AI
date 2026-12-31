@@ -1,0 +1,144 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")      // Supabase pooled connection (port 6543, PgBouncer)
+  directUrl = env("DIRECT_URL")        // Supabase direct connection (port 5432) — used by migrate/introspect
+}
+
+model User {
+  id           String            @id @default(cuid())
+  email        String?           @unique
+  phone        String?           @unique
+  name         String?
+  image        String?
+  provider     String            @default("guest") // google | otp-email | otp-phone
+  authUserId   String?           @unique @db.Uuid // Supabase auth.users.id — null until a Supabase session is linked
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+  codes        VerificationCode[]
+  conversations Conversation[]
+  settings      UserSettings?
+  attachments   Attachment[]
+  usage         UsageRecord[]
+  subscription  Subscription?
+}
+
+model VerificationCode {
+  id        String   @id @default(cuid())
+  channel   String // email | phone
+  target    String // email address or normalized phone (+234...)
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int      @default(0)
+  consumed  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId    String?
+
+  @@index([target, channel])
+}
+
+model Conversation {
+  id          String       @id @default(cuid())
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId      String
+  title       String?                        // auto-derived from first user message
+  mode        String       @default("chat")  // app-validated against MODES
+  archived    Boolean      @default(false)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt        // bumped on each appended message
+  messages    Message[]
+  attachments Attachment[]
+
+  @@index([userId, updatedAt])   // conversation list, most-recent-activity first
+  @@index([userId, mode])        // per-mode filtering
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  conversationId String
+  role           String                         // "user" | "assistant" | "system" (app-validated)
+  content        String                         // PG text — unbounded
+  model          String?                        // model that produced an assistant message
+  tokensIn       Int?
+  tokensOut      Int?
+  createdAt      DateTime     @default(now())
+  attachments    Attachment[]
+
+  @@index([conversationId, createdAt])   // in-order message loading
+}
+
+model UserSettings {
+  id           String   @id @default(cuid())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId       String   @unique              // enforces 1:1
+  theme        String   @default("system")   // light | dark | system
+  language     String   @default("pidgin")   // UI / response language
+  defaultMode  String   @default("chat")
+  voiceEnabled Boolean  @default(false)
+  voice        String?                       // TTS voice id
+  prefs        Json?                         // future settings without migrations
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Attachment {
+  id             String       @id @default(cuid())
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId         String
+  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  conversationId String?
+  message        Message?      @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  messageId      String?
+  kind           String                          // image | audio | document
+  mimeType       String
+  name           String                          // original filename
+  url            String                          // storage URL (signed)
+  storagePath    String?                         // bucket path — enables re-signing / deletion
+  sizeBytes      Int?
+  createdAt      DateTime      @default(now())
+
+  @@index([userId, createdAt])
+  @@index([conversationId])
+  @@index([messageId])
+}
+
+model UsageRecord {
+  id        String   @id @default(cuid())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  feature   String                     // chat | imagine | tts | quiz | suggest | translate | ...
+  mode      String?                    // mode used, when applicable
+  tokensIn  Int      @default(0)
+  tokensOut Int      @default(0)
+  meta      Json?                      // { model, latencyMs, ... } — never PII
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])   // daily/quota windows
+  @@index([userId, feature])     // per-feature usage
+}
+
+model Subscription {
+  id                 String    @id @default(cuid())
+  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId             String    @unique            // 1:1 — the user's CURRENT plan
+  plan               String    @default("free")   // free | pro | ...
+  status             String    @default("active") // active | trialing | past_due | canceled
+  provider           String?                       // stripe | paystack | manual
+  externalId         String?                       // provider-side customer/subscription id
+  currentPeriodStart DateTime?
+  currentPeriodEnd   DateTime?
+  cancelAtPeriodEnd  Boolean   @default(false)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([status, currentPeriodEnd])   // expiry sweeps
+  @@index([externalId])                 // webhook lookups
+}
