@@ -28,10 +28,28 @@ NEXT_PUBLIC_SUPABASE_URL=https://<ref>.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=<Dashboard → Project Settings → API → anon public>
 NEXTAUTH_URL=<app origin>            # e.g. http://localhost:3000
 NEXTAUTH_SECRET=<openssl rand -base64 32>
+# — App-level auth (the sign-in UI's primary path) —
+GOOGLE_CLIENT_ID=<Google Cloud Console OAuth client ID>
+GOOGLE_CLIENT_SECRET=<Google Cloud Console OAuth client secret>
+RESEND_API_KEY=<re_… Resend API key>         # delivers the app's 6-digit email OTP
+OTP_EMAIL_FROM="Sabi AI <otp@yourdomain>"   # verified Resend sender (optional)
 ```
 
 Note: the workspace `.env` carries only `[YOUR-PASSWORD]` placeholders for both DB URLs —
 the real password must come from you (Dashboard → Project Settings → Database).
+
+**Which env powers which path (don't mix them up):**
+
+- The sign-in UI today = NextAuth (`src/lib/auth.ts`): Google needs
+  `GOOGLE_CLIENT_ID/SECRET` with redirect URI
+  `https://<app-origin>/api/auth/callback/google`; the 6-digit email OTP is generated
+  in-app (`/api/auth/otp` + `VerificationCode` table) and delivered via Resend
+  (`RESEND_API_KEY`). Without Resend the route falls back to `devCode` in dev and
+  `no_provider` in production.
+- `NEXT_PUBLIC_SUPABASE_URL/ANON_KEY` are used by the identity sync route
+  (`/api/auth/supabase/sync`), not by sign-in itself.
+- Supabase-native OTP/Google (Section 3) is only needed when the frontend switches to
+  `signInWithOtp`/`signInWithOAuth` directly.
 
 ## 2. Apply Step C — identity mapping (after env)
 
@@ -46,8 +64,9 @@ Option B: Supabase Dashboard → SQL Editor → run the BEGIN/ALTER/COMMIT block
 
 1. **Providers → Email**: leave ON. OTP expiry → **600 s (10 min)**; 6-digit code is the default.
 2. **Providers → Google**: enable, paste your Google OAuth Client ID/Secret. In Google Cloud
-   Console the authorized redirect URI must include
-   `https://<ref>.supabase.co/auth/v1/callback`.
+   Console the authorized redirect URIs must include BOTH
+   `https://<ref>.supabase.co/auth/v1/callback` (Supabase side) AND
+   `https://<app-origin>/api/auth/callback/google` (NextAuth side).
 3. **URL Configuration**: Site URL = your app origin (dev: `http://localhost:3000`);
    Redirect URLs must include the app origin (and production domain).
 4. **SMTP**: configure Resend (`smtp.resend.com`, user `resend`, SMTP password = `re_…` API
@@ -62,11 +81,14 @@ verification queries (expect 13 policies; app unaffected — postgres role bypas
 
 ## 5. Smoke tests (after all of the above)
 
-1. Email OTP sign-in (Supabase) → then `POST /api/auth/supabase/sync`
-   → expect `{"ok":true,"action":"linked"}` if the verified email matches an existing user,
-   or `"action":"created"` for a brand-new identity.
-2. Google sign-in → same endpoint → same expectations.
-3. Unauthenticated `POST /api/auth/supabase/sync` → `401 {"error":"no_supabase_session"}`.
+1. App-level email OTP: `POST /api/auth/otp {"channel":"email","target":"you@example.com"}`
+   → expect `delivered:true` once `RESEND_API_KEY` is set (or a `devCode` in dev mode), then
+   complete NextAuth sign-in with that code.
+2. Google sign-in (NextAuth) → `https://<app-origin>/api/auth/callback/google` round-trips →
+   session established, user row upserted.
+3. Supabase identity sync: once a Supabase session exists, `POST /api/auth/supabase/sync` →
+   expect `{"ok":true,"action":"linked"}` (verified email matched an existing user) or
+   `"action":"created"` (new identity); `401 {"error":"no_supabase_session"}` without one.
 
 ## 6. Red lines honored throughout
 
