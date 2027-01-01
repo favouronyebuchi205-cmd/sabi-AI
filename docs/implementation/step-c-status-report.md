@@ -81,3 +81,23 @@ Row data is additionally preserved in the JSON backup the script writes before a
   Supabase Dashboard → Project Settings → Database → Reset database password.
 - The RLS matrix (Step E) remains **prepared, not applied** — the app connects via the owner role
   and deny-by-default RLS is already active, so this is not needed for email + Google auth.
+
+## 7. Addendum (2026-12-31): guest→account transfer — design correction
+
+The Step C proposal assumed server-side guest rows (reassign `Conversation`/`Attachment` on
+first sign-in). Live code review shows guests never write server-side:
+
+- `/api/conversations` and every user route return 401 without a session (`getServerSession`).
+- The frontend sync engine (`src/lib/sync.ts`) is a no-op without a session — guest chats live
+  exclusively in the device's zustand persist store (`sabi.v3`).
+
+Guest→account transfer is therefore **client-side and already implemented**: on sign-in the
+sync engine uploads the device's local chats additively (server conversation created on the
+first synced message; messages posted once, tagged with server ids, never re-posted) and
+pulls/merges server chats without clobbering local state (`pull-on-login`, additive merge by
+server id). No server migration or reassignment transaction is needed.
+
+**Step F is complete within the owner-confirmed scope (Email OTP + Google):** identity
+resolver + collision policy, sync route (runtime-verified), route ownership (existing
+`getServerSession` + `where userId` pattern), guest transfer (client-side sync engine),
+Google + Email OTP providers (code-complete; runtime needs owner env/dashboard config).
